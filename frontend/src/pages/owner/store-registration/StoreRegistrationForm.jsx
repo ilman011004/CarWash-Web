@@ -1,4 +1,6 @@
-import React from 'react';
+import React, { useState } from 'react';
+import { Upload, Camera, X } from 'lucide-react';
+import api from '../../../services/api';
 import LocationPicker from './LocationPicker';
 
 const inputCls =
@@ -20,6 +22,26 @@ const borderFor = (error) => (error ? 'border-red-400' : 'border-slate-200');
 // Tampilan form saja. Data dan logikanya datang dari useStoreRegistration.
 export default function StoreRegistrationForm({ form }) {
     const { values, errors, serverError, submitting, setField, setLocation, submit } = form;
+    const [uploadingPhoto, setUploadingPhoto] = useState(false);
+    const [uploadErr, setUploadErr] = useState('');
+
+    const handleUploadPhoto = async (e) => {
+        const file = e.target.files?.[0];
+        if (!file) return;
+        setUploadingPhoto(true);
+        setUploadErr('');
+        const fd = new FormData();
+        fd.append('photo', file);
+        try {
+            const res = await api.post('/owner/upload-store-photo', fd);
+            setField('image_url', res.data.image_url);
+        } catch (err) {
+            setUploadErr(err.response?.data?.message || 'Gagal mengunggah foto (gunakan JPG/PNG/WEBP).');
+        } finally {
+            setUploadingPhoto(false);
+            e.target.value = '';
+        }
+    };
 
     return (
         <form onSubmit={submit} className="space-y-5">
@@ -46,6 +68,41 @@ export default function StoreRegistrationForm({ form }) {
                     />
                 </Field>
             </div>
+
+            <Field label="Foto Toko (Opsional)" hint="Foto depan tempat usaha atau armada cuci (JPG, PNG, WEBP)." error={uploadErr}>
+                <div className="flex flex-col sm:flex-row items-start sm:items-center gap-4 p-3.5 rounded-xl bg-slate-50 border border-slate-200">
+                    <div className="w-full sm:w-40 h-24 rounded-lg overflow-hidden bg-slate-200/70 flex items-center justify-center shrink-0 relative">
+                        {values.image_url ? (
+                            <>
+                                <img src={values.image_url} alt="Preview toko" className="w-full h-full object-cover" />
+                                <button
+                                    type="button"
+                                    onClick={() => setField('image_url', '')}
+                                    aria-label="Hapus foto toko"
+                                    className="absolute top-1.5 right-1.5 w-6 h-6 rounded-full bg-black/60 text-white flex items-center justify-center hover:bg-black"
+                                >
+                                    <X className="w-3.5 h-3.5" />
+                                </button>
+                            </>
+                        ) : (
+                            <Camera className="w-6 h-6 text-slate-400" />
+                        )}
+                    </div>
+                    <div className="space-y-2">
+                        <label className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#0e6b77] hover:bg-[#0a545e] text-white text-xs font-semibold cursor-pointer transition">
+                            <Upload className="w-3.5 h-3.5" />
+                            <span>{uploadingPhoto ? 'Mengunggah...' : values.image_url ? 'Ganti Foto Toko' : 'Unggah Foto Toko'}</span>
+                            <input
+                                type="file"
+                                accept="image/jpeg,image/png,image/webp"
+                                disabled={uploadingPhoto}
+                                onChange={handleUploadPhoto}
+                                className="hidden"
+                            />
+                        </label>
+                    </div>
+                </div>
+            </Field>
 
             <Field label="Alamat Lengkap" error={errors.address_text}>
                 <textarea

@@ -15,6 +15,8 @@ import employeeRoutes from './routes/employee.js';
 import adminRoutes from './routes/admin/index.js';
 import chatRoutes from './routes/chats.js';
 import trackingRoutes from './routes/tracking.js';
+import contentRoutes from './routes/content.js';
+import aiChatRoutes from './routes/aiChat.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -65,6 +67,8 @@ app.use('/api/employee', employeeRoutes);
 app.use('/api/admin', adminRoutes);
 app.use('/api/chats', chatRoutes);
 app.use('/api/tracking', trackingRoutes);
+app.use('/api/content', contentRoutes);
+app.use('/api/ai-chat', aiChatRoutes);
 
 // Global Error Handler
 app.use((err, _req, res, _next) => {

@@ -327,3 +327,103 @@ END $$;
 -- Mempercepat pengecekan jadwal bentrok pegawai
 CREATE INDEX IF NOT EXISTS idx_orders_booking_date ON orders (booking_date);
 CREATE INDEX IF NOT EXISTS idx_order_assignments_employee ON order_assignments (employee_id);
+
+-- 20. KATEGORI LAYANAN / PANDUAN PAKET (CRUD Admin -> tampil di halaman /layanan)
+CREATE TABLE IF NOT EXISTS service_categories (
+    id SERIAL PRIMARY KEY,
+    slug VARCHAR(100) UNIQUE NOT NULL,
+    name VARCHAR(150) NOT NULL,
+    tag VARCHAR(80),
+    is_waterless BOOLEAN NOT NULL DEFAULT false,
+    car_price NUMERIC(12, 2) NOT NULL DEFAULT 0.00,
+    moto_price NUMERIC(12, 2) NOT NULL DEFAULT 0.00,
+    duration VARCHAR(60) DEFAULT '45 - 60 menit',
+    summary TEXT,
+    includes JSONB NOT NULL DEFAULT '[]'::jsonb,
+    sort_order INT NOT NULL DEFAULT 0,
+    is_active BOOLEAN NOT NULL DEFAULT true,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+
+-- 21. ARTIKEL BLOG (CRUD Admin -> tampil di halaman /blog dan Beranda)
+CREATE TABLE IF NOT EXISTS blog_posts (
+    id SERIAL PRIMARY KEY,
+    slug VARCHAR(200) UNIQUE NOT NULL,
+    title VARCHAR(255) NOT NULL,
+    category VARCHAR(80) NOT NULL DEFAULT 'Perawatan Mobil',
+    author VARCHAR(120) NOT NULL DEFAULT 'Tim CarWashHub',
+    author_role VARCHAR(120) DEFAULT 'Editor CarWashHub',
+    read_time VARCHAR(50) DEFAULT '4 menit baca',
+    image_url TEXT,
+    excerpt TEXT NOT NULL,
+    body TEXT NOT NULL,
+    is_featured BOOLEAN NOT NULL DEFAULT false,
+    is_published BOOLEAN NOT NULL DEFAULT true,
+    published_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+
+-- 22. FAQ / TANYA JAWAB (CRUD Admin -> tampil di halaman /bantuan)
+CREATE TABLE IF NOT EXISTS faqs (
+    id SERIAL PRIMARY KEY,
+    category VARCHAR(100) NOT NULL DEFAULT 'Pemesanan & Pembayaran',
+    question TEXT NOT NULL,
+    answer TEXT NOT NULL,
+    sort_order INT NOT NULL DEFAULT 0,
+    is_active BOOLEAN NOT NULL DEFAULT true,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+
+-- 23. PESAN KONTAK MASUK (dari form Hubungi Kami di /bantuan)
+CREATE TABLE IF NOT EXISTS contact_messages (
+    id SERIAL PRIMARY KEY,
+    name VARCHAR(150) NOT NULL,
+    email VARCHAR(150) NOT NULL,
+    topic VARCHAR(120) NOT NULL DEFAULT 'Bantuan Pesanan',
+    message TEXT NOT NULL,
+    status VARCHAR(30) NOT NULL DEFAULT 'unread' CHECK (status IN ('unread', 'read', 'replied')),
+    admin_notes TEXT,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+
+-- 24. HARGA BERSIH PER METODE LAYANAN & KOMISI MARKUP PLATFORM
+-- Setiap paket milik toko dapat memiliki harga berbeda untuk Home Service, Jemput-Antar, dan Antar Sendiri.
+ALTER TABLE packages
+    ADD COLUMN IF NOT EXISTS price_car_home_service NUMERIC(12, 2),
+    ADD COLUMN IF NOT EXISTS price_motorcycle_home_service NUMERIC(12, 2),
+    ADD COLUMN IF NOT EXISTS price_car_pickup_delivery NUMERIC(12, 2),
+    ADD COLUMN IF NOT EXISTS price_motorcycle_pickup_delivery NUMERIC(12, 2),
+    ADD COLUMN IF NOT EXISTS price_car_self_service NUMERIC(12, 2),
+    ADD COLUMN IF NOT EXISTS price_motorcycle_self_service NUMERIC(12, 2);
+
+UPDATE packages
+SET price_car_home_service = COALESCE(price_car_home_service, price_car),
+    price_motorcycle_home_service = COALESCE(price_motorcycle_home_service, price_motorcycle),
+    price_car_pickup_delivery = COALESCE(price_car_pickup_delivery, price_car),
+    price_motorcycle_pickup_delivery = COALESCE(price_motorcycle_pickup_delivery, price_motorcycle),
+    price_car_self_service = COALESCE(price_car_self_service, price_car),
+    price_motorcycle_self_service = COALESCE(price_motorcycle_self_service, price_motorcycle)
+WHERE price_car_home_service IS NULL
+   OR price_motorcycle_home_service IS NULL
+   OR price_car_pickup_delivery IS NULL
+   OR price_motorcycle_pickup_delivery IS NULL
+   OR price_car_self_service IS NULL
+   OR price_motorcycle_self_service IS NULL;
+
+-- Komisi markup khusus per toko (JSONB: per metode bisa atur percent & flat Rp)
+ALTER TABLE stores
+    ADD COLUMN IF NOT EXISTS custom_platform_fees JSONB DEFAULT NULL;
+
+-- Pengaturan komisi markup platform global per metode layanan
+INSERT INTO system_settings (key, value, description)
+VALUES
+    ('platform_fee_home_service_pct', '10', 'Markup komisi platform (%) untuk layanan Home Service'),
+    ('platform_fee_home_service_flat', '0', 'Markup komisi platform nominal tetap (Rp) untuk Home Service'),
+    ('platform_fee_pickup_delivery_pct', '10', 'Markup komisi platform (%) untuk layanan Jemput-Antar'),
+    ('platform_fee_pickup_delivery_flat', '0', 'Markup komisi platform nominal tetap (Rp) untuk Jemput-Antar'),
+    ('platform_fee_self_service_pct', '5', 'Markup komisi platform (%) untuk layanan Antar Sendiri ke Toko'),
+    ('platform_fee_self_service_flat', '0', 'Markup komisi platform nominal tetap (Rp) untuk Antar Sendiri ke Toko')
+ON CONFLICT (key) DO NOTHING;

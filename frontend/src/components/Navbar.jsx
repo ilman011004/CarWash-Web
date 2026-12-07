@@ -2,15 +2,19 @@ import React, { useState, useEffect, useRef } from 'react';
 import { Link, useNavigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import api from '../services/api';
+import { openAIChatbot } from './AIChatbot';
 import {
   Droplets,
   LogOut,
   Shield,
   Store,
   Briefcase,
-  Sparkles,
   ChevronDown,
   MapPin,
+  Menu,
+  X,
+  Bot,
+  ClipboardList,
 } from 'lucide-react';
 
 const ROLE_LABEL = {
@@ -20,33 +24,45 @@ const ROLE_LABEL = {
   admin: 'Admin',
 };
 
+const NAV_LINKS = [
+  { to: '/', label: 'Cari Toko', match: (p) => p === '/' || p.startsWith('/stores') },
+  { to: '/layanan', label: 'Layanan', match: (p) => p.startsWith('/layanan') },
+  { to: '/blog', label: 'Blog', match: (p) => p.startsWith('/blog') },
+  { to: '/mitra', label: 'Jadi Mitra', match: (p) => p.startsWith('/mitra') },
+  { to: '/tentang', label: 'Tentang', match: (p) => p.startsWith('/tentang') },
+];
+
 export default function Navbar() {
   const { user, logout } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
 
   const [open, setOpen] = useState(false);
+  const [mobileOpen, setMobileOpen] = useState(false);
   const [profileIncomplete, setProfileIncomplete] = useState(false);
   const menuRef = useRef(null);
 
   const handleLogout = () => {
     setOpen(false);
+    setMobileOpen(false);
     logout();
     navigate('/login');
   };
 
-  // Tutup dropdown saat pindah halaman
   useEffect(() => {
     setOpen(false);
+    setMobileOpen(false);
   }, [location.pathname]);
 
-  // Tutup dropdown saat klik di luar atau tekan Escape
   useEffect(() => {
     const onClick = (e) => {
       if (menuRef.current && !menuRef.current.contains(e.target)) setOpen(false);
     };
     const onKey = (e) => {
-      if (e.key === 'Escape') setOpen(false);
+      if (e.key === 'Escape') {
+        setOpen(false);
+        setMobileOpen(false);
+      }
     };
     document.addEventListener('mousedown', onClick);
     document.addEventListener('keydown', onKey);
@@ -56,7 +72,6 @@ export default function Navbar() {
     };
   }, []);
 
-  // Pelanggan: cek apakah kendaraan/alamat sudah lengkap (untuk titik penanda)
   useEffect(() => {
     if (!user || user.role !== 'customer') {
       setProfileIncomplete(false);
@@ -79,49 +94,58 @@ export default function Navbar() {
   }, [user, location.pathname]);
 
   return (
-    <header className="bg-white/90 backdrop-blur-md border-b border-slate-200/80 sticky top-0 z-50">
-      <div className="max-w-7xl mx-auto px-4 h-16 flex items-center justify-between">
-        {/* Brand Logo */}
-        <Link to="/" className="flex items-center gap-2 group">
-          <div className="w-10 h-10 rounded-xl bg-gradient-to-tr from-blue-600 via-indigo-600 to-cyan-400 flex items-center justify-center text-white shadow-md shadow-blue-500/20 group-hover:scale-105 transition">
-            <Droplets className="w-5 h-5" />
-          </div>
-          <div>
-            <span className="text-lg font-black tracking-tight text-slate-800 flex items-center gap-1">
-              CarWash<span className="text-blue-600">Hub</span>
-            </span>
-            <span className="text-[10px] text-slate-400 font-medium block -mt-1 tracking-wider uppercase">
-              Home Service
-            </span>
-          </div>
+    <header className="bg-[#f6f5f1]/95 backdrop-blur-md border-b border-[#e3dfd6] sticky top-0 z-40">
+      <div className="max-w-7xl mx-auto px-5 sm:px-8 h-16 flex items-center justify-between gap-4">
+        {/* Brand */}
+        <Link to="/" className="flex items-center gap-2.5 shrink-0 group">
+          <span className="w-9 h-9 rounded-xl bg-[#0e6b77] text-white flex items-center justify-center transition group-hover:bg-[#0a545e]">
+            <Droplets className="w-5 h-5" aria-hidden="true" />
+          </span>
+          <span className="font-heading text-lg font-bold tracking-tight text-[#111315]">
+            CarWash<span className="text-[#0e6b77]">Hub</span>
+          </span>
         </Link>
 
-        {/* Navigation Actions */}
-        <nav className="flex items-center gap-4 text-xs md:text-sm font-semibold">
-          <Link
-            to="/"
-            className="text-slate-600 hover:text-blue-600 transition px-3 py-1.5 rounded-lg hover:bg-slate-50"
+        {/* Menu Utama (Desktop) */}
+        <nav aria-label="Navigasi utama" className="hidden lg:flex items-center gap-1 text-sm">
+          {NAV_LINKS.map((item) => {
+            const active = item.match(location.pathname);
+            return (
+              <Link
+                key={item.to}
+                to={item.to}
+                className={`px-3.5 py-2 rounded-lg transition ${
+                  active
+                    ? 'text-[#08434b] bg-[#e6f3f4] font-semibold'
+                    : 'text-[#3f464d] hover:text-[#111315] hover:bg-[#eceae3] font-medium'
+                }`}
+              >
+                {item.label}
+              </Link>
+            );
+          })}
+        </nav>
+
+        {/* Aksi Kanan */}
+        <div className="flex items-center gap-2 text-sm">
+          {/* Tombol cepat Asisten AI */}
+          <button
+            type="button"
+            onClick={() => openAIChatbot()}
+            className="hidden xl:inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold text-[#08434b] bg-[#e6f3f4] hover:bg-[#d5eaec] transition"
           >
-            Cari Toko
-          </Link>
+            <Bot className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Tanya AI</span>
+          </button>
 
           {user ? (
-            <div className="flex items-center gap-3">
-              {user.role === 'customer' && (
-                <Link
-                  to="/orders"
-                  className="text-slate-600 hover:text-blue-600 transition px-3 py-1.5 rounded-lg hover:bg-slate-50"
-                >
-                  Pesanan Saya
-                </Link>
-              )}
-
+            <div className="flex items-center gap-2">
               {user.role === 'owner' && (
                 <Link
                   to="/owner"
-                  className="flex items-center gap-1.5 text-indigo-600 bg-indigo-50 px-3 py-1.5 rounded-xl border border-indigo-200 hover:bg-indigo-100 transition"
+                  className="hidden sm:inline-flex items-center gap-1.5 text-[#08434b] bg-[#e6f3f4] px-3 py-2 rounded-lg border border-[#b9dcdf] hover:bg-[#d5eaec] transition text-xs font-semibold"
                 >
-                  <Store className="w-4 h-4" />
+                  <Store className="w-3.5 h-3.5" aria-hidden="true" />
                   <span>Dashboard Toko</span>
                 </Link>
               )}
@@ -129,9 +153,9 @@ export default function Navbar() {
               {user.role === 'employee' && (
                 <Link
                   to="/employee"
-                  className="flex items-center gap-1.5 text-emerald-600 bg-emerald-50 px-3 py-1.5 rounded-xl border border-emerald-200 hover:bg-emerald-100 transition"
+                  className="hidden sm:inline-flex items-center gap-1.5 text-emerald-800 bg-emerald-50 px-3 py-2 rounded-lg border border-emerald-200 hover:bg-emerald-100 transition text-xs font-semibold"
                 >
-                  <Briefcase className="w-4 h-4" />
+                  <Briefcase className="w-3.5 h-3.5" aria-hidden="true" />
                   <span>Tugas Pegawai</span>
                 </Link>
               )}
@@ -139,14 +163,12 @@ export default function Navbar() {
               {user.role === 'admin' && (
                 <Link
                   to="/admin"
-                  className="flex items-center gap-1.5 text-purple-600 bg-purple-50 px-3 py-1.5 rounded-xl border border-purple-200 hover:bg-purple-100 transition"
+                  className="hidden sm:inline-flex items-center gap-1.5 text-white bg-[#111315] px-3 py-2 rounded-lg hover:bg-[#0e6b77] transition text-xs font-semibold"
                 >
-                  <Shield className="w-4 h-4" />
-                  <span>Super Admin</span>
+                  <Shield className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Panel Admin</span>
                 </Link>
               )}
-
-              <div className="h-5 w-[1px] bg-slate-200 mx-1" />
 
               {/* Dropdown Profil */}
               <div className="relative" ref={menuRef}>
@@ -155,54 +177,112 @@ export default function Navbar() {
                   onClick={() => setOpen((o) => !o)}
                   aria-haspopup="menu"
                   aria-expanded={open}
-                  className="flex items-center gap-2 rounded-xl px-2 py-1.5 hover:bg-slate-100 transition"
+                  aria-label="Menu akun pengguna"
+                  className="flex items-center gap-2 rounded-xl px-2 py-1.5 hover:bg-[#eceae3] transition min-h-[44px]"
                 >
                   <span className="relative">
-                    <span className="w-8 h-8 rounded-full bg-gradient-to-tr from-blue-500 to-indigo-600 text-white font-bold text-xs flex items-center justify-center shadow-sm">
+                    <span className="w-8 h-8 rounded-full bg-[#111315] text-white font-semibold text-xs flex items-center justify-center">
                       {(user.name || '?').charAt(0).toUpperCase()}
                     </span>
                     {profileIncomplete && (
                       <span
-                        className="absolute -top-0.5 -right-0.5 w-3 h-3 rounded-full bg-orange-500 border-2 border-white"
+                        className="absolute -top-0.5 -right-0.5 w-3 h-3 rounded-full bg-[#b45309] border-2 border-[#f6f5f1]"
                         title="Lengkapi kendaraan dan alamat"
                       />
                     )}
                   </span>
-                  <span className="hidden sm:block text-left">
-                    <span className="text-xs font-bold text-slate-800 block leading-tight max-w-[110px] truncate">
+                  <span className="hidden md:block text-left">
+                    <span className="text-xs font-semibold text-[#111315] block leading-tight max-w-[105px] truncate">
                       {user.name}
                     </span>
-                    <span className="text-[10px] text-slate-400">{ROLE_LABEL[user.role] || user.role}</span>
+                    <span className="text-[11px] text-[#5c656e]">
+                      {ROLE_LABEL[user.role] || user.role}
+                    </span>
                   </span>
                   <ChevronDown
-                    className={`w-4 h-4 text-slate-400 transition-transform ${open ? 'rotate-180' : ''}`}
+                    className={`w-4 h-4 text-[#5c656e] transition-transform ${open ? 'rotate-180' : ''}`}
+                    aria-hidden="true"
                   />
                 </button>
 
                 {open && (
                   <div
                     role="menu"
-                    className="absolute right-0 mt-2 w-60 bg-white rounded-xl border border-slate-200 shadow-xl py-1.5 z-50"
+                    className="absolute right-0 mt-2 w-56 bg-white rounded-xl border border-[#e3dfd6] shadow-xl py-1.5 z-50"
                   >
-                    <div className="px-4 py-2 border-b border-slate-100 sm:hidden">
-                      <p className="text-sm font-bold text-slate-800 truncate">{user.name}</p>
-                      <p className="text-[11px] text-slate-400">{ROLE_LABEL[user.role] || user.role}</p>
+                    <div className="px-4 py-2 border-b border-[#e3dfd6] md:hidden">
+                      <p className="text-sm font-bold text-[#111315] truncate">{user.name}</p>
+                      <p className="text-xs text-[#5c656e]">
+                        {ROLE_LABEL[user.role] || user.role}
+                      </p>
                     </div>
 
                     {user.role === 'customer' && (
+                      <>
+                        <Link
+                          to="/orders"
+                          role="menuitem"
+                          onClick={() => setOpen(false)}
+                          className={`flex items-center gap-2.5 px-4 py-2.5 text-sm transition ${
+                            location.pathname.startsWith('/orders')
+                              ? 'bg-[#e6f3f4] text-[#08434b] font-semibold'
+                              : 'text-[#111315] hover:bg-[#f6f5f1]'
+                          }`}
+                        >
+                          <ClipboardList className="w-4 h-4 text-[#0e6b77]" aria-hidden="true" />
+                          <span>Pesanan Saya</span>
+                        </Link>
+                        <Link
+                          to="/profile"
+                          role="menuitem"
+                          onClick={() => setOpen(false)}
+                          className={`flex items-center gap-2.5 px-4 py-2.5 text-sm transition ${
+                            location.pathname.startsWith('/profile')
+                              ? 'bg-[#e6f3f4] text-[#08434b] font-semibold'
+                              : 'text-[#111315] hover:bg-[#f6f5f1]'
+                          }`}
+                        >
+                          <MapPin className="w-4 h-4 text-[#0e6b77]" aria-hidden="true" />
+                          <span className="flex-1">Kendaraan &amp; Alamat</span>
+                          {profileIncomplete && (
+                            <span className="text-[10px] font-bold text-amber-800 bg-amber-100 px-2 py-0.5 rounded-full">
+                              Lengkapi
+                            </span>
+                          )}
+                        </Link>
+                      </>
+                    )}
+
+                    {user.role === 'owner' && (
                       <Link
-                        to="/profile"
+                        to="/owner"
                         role="menuitem"
                         onClick={() => setOpen(false)}
-                        className="flex items-center gap-2.5 px-4 py-2.5 text-sm text-slate-700 hover:bg-slate-50"
+                        className="sm:hidden flex items-center gap-2.5 px-4 py-2.5 text-sm text-[#08434b] hover:bg-[#e6f3f4]"
                       >
-                        <MapPin className="w-4 h-4 text-indigo-600" />
-                        <span className="flex-1">Kendaraan & Alamat</span>
-                        {profileIncomplete && (
-                          <span className="text-[10px] font-bold text-orange-700 bg-orange-100 px-2 py-0.5 rounded-full">
-                            Lengkapi
-                          </span>
-                        )}
+                        <Store className="w-4 h-4" aria-hidden="true" /> Dashboard Toko
+                      </Link>
+                    )}
+
+                    {user.role === 'employee' && (
+                      <Link
+                        to="/employee"
+                        role="menuitem"
+                        onClick={() => setOpen(false)}
+                        className="sm:hidden flex items-center gap-2.5 px-4 py-2.5 text-sm text-emerald-800 hover:bg-emerald-50"
+                      >
+                        <Briefcase className="w-4 h-4" aria-hidden="true" /> Tugas Pegawai
+                      </Link>
+                    )}
+
+                    {user.role === 'admin' && (
+                      <Link
+                        to="/admin"
+                        role="menuitem"
+                        onClick={() => setOpen(false)}
+                        className="sm:hidden flex items-center gap-2.5 px-4 py-2.5 text-sm text-[#111315] hover:bg-[#f6f5f1]"
+                      >
+                        <Shield className="w-4 h-4" aria-hidden="true" /> Panel Admin
                       </Link>
                     )}
 
@@ -210,9 +290,9 @@ export default function Navbar() {
                       type="button"
                       role="menuitem"
                       onClick={handleLogout}
-                      className="w-full flex items-center gap-2.5 px-4 py-2.5 text-sm text-red-600 hover:bg-red-50"
+                      className="w-full flex items-center gap-2.5 px-4 py-2.5 text-sm text-red-700 hover:bg-red-50"
                     >
-                      <LogOut className="w-4 h-4" />
+                      <LogOut className="w-4 h-4" aria-hidden="true" />
                       Keluar
                     </button>
                   </div>
@@ -220,24 +300,87 @@ export default function Navbar() {
               </div>
             </div>
           ) : (
-            <div className="flex items-center gap-2.5">
+            <div className="hidden sm:flex items-center gap-2">
               <Link
                 to="/login"
-                className="px-4 py-2 rounded-xl text-slate-700 hover:bg-slate-100 font-semibold transition"
+                className="btn-press px-4 py-2 rounded-lg text-[#111315] hover:bg-[#eceae3] font-medium transition"
               >
                 Masuk
               </Link>
               <Link
                 to="/register"
-                className="px-4 py-2 rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white font-bold shadow-md shadow-blue-500/20 transition flex items-center gap-1.5"
+                className="btn-press px-4 py-2 rounded-lg bg-[#0e6b77] hover:bg-[#0a545e] text-white font-medium transition"
               >
-                <Sparkles className="w-3.5 h-3.5 text-cyan-200" />
-                <span>Daftar Gratis</span>
+                Daftar
               </Link>
             </div>
           )}
-        </nav>
+
+          {/* Tombol Hamburger Mobile */}
+          <button
+            type="button"
+            onClick={() => setMobileOpen((m) => !m)}
+            aria-label={mobileOpen ? 'Tutup menu navigasi' : 'Buka menu navigasi'}
+            aria-expanded={mobileOpen}
+            className="lg:hidden w-11 h-11 rounded-xl text-[#111315] hover:bg-[#eceae3] flex items-center justify-center transition"
+          >
+            {mobileOpen ? (
+              <X className="w-5 h-5" aria-hidden="true" />
+            ) : (
+              <Menu className="w-5 h-5" aria-hidden="true" />
+            )}
+          </button>
+        </div>
       </div>
+
+      {/* Menu Mobile */}
+      {mobileOpen && (
+        <div className="lg:hidden bg-[#f6f5f1] border-t border-[#e3dfd6] px-5 py-4 space-y-1.5 shadow-lg">
+          {NAV_LINKS.map((item) => {
+            const active = item.match(location.pathname);
+            return (
+              <Link
+                key={item.to}
+                to={item.to}
+                className={`flex items-center min-h-[44px] px-3.5 rounded-xl text-sm font-medium transition ${
+                  active ? 'bg-[#e6f3f4] text-[#08434b] font-semibold' : 'text-[#111315] hover:bg-[#eceae3]'
+                }`}
+              >
+                {item.label}
+              </Link>
+            );
+          })}
+
+          <button
+            type="button"
+            onClick={() => {
+              setMobileOpen(false);
+              openAIChatbot();
+            }}
+            className="w-full flex items-center gap-2 min-h-[44px] px-3.5 rounded-xl text-sm font-semibold text-[#08434b] bg-[#e6f3f4]"
+          >
+            <Bot className="w-4 h-4" aria-hidden="true" />
+            <span>Tanya Asisten AI</span>
+          </button>
+
+          {!user && (
+            <div className="pt-3 mt-2 border-t border-[#e3dfd6] grid grid-cols-2 gap-2.5">
+              <Link
+                to="/login"
+                className="min-h-[44px] flex items-center justify-center rounded-xl border border-[#cfc9bc] bg-white text-[#111315] text-sm font-semibold"
+              >
+                Masuk
+              </Link>
+              <Link
+                to="/register"
+                className="min-h-[44px] flex items-center justify-center rounded-xl bg-[#0e6b77] text-white text-sm font-semibold"
+              >
+                Daftar
+              </Link>
+            </div>
+          )}
+        </div>
+      )}
     </header>
   );
 }

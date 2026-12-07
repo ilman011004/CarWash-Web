@@ -32,6 +32,18 @@ router.get('/tasks', requireAuth, requireRole('employee'), async (req, res) => {
              (SELECT COUNT(*)::int FROM order_proof_photos pp
                WHERE pp.order_id = o.id AND pp.photo_type = 'after') AS after_photos,
              COALESCE((
+               SELECT json_agg(
+                 json_build_object(
+                   'id', pp.id,
+                   'photo_type', pp.photo_type,
+                   'photo_url', pp.photo_url,
+                   'created_at', pp.created_at
+                 ) ORDER BY pp.created_at ASC
+               )
+               FROM order_proof_photos pp
+               WHERE pp.order_id = o.id
+             ), '[]'::json) AS proof_photos,
+             COALESCE((
                SELECT json_agg(json_build_object('name', tu.name, 'response_status', toa.response_status) ORDER BY toa.id)
                FROM order_assignments toa
                JOIN store_employees tse ON tse.id = toa.employee_id
@@ -62,7 +74,7 @@ router.get('/tasks', requireAuth, requireRole('employee'), async (req, res) => {
   }
 });
 
-// 2. Riwayat Pekerjaan Seluruhnya (semua toko tempat akun ini bekerja)
+// 2. Riwayat Pekerjaan Seluruhnya (pesanan selesai / terkonfirmasi / batal / lewat tanggal)
 router.get('/history', requireAuth, requireRole('employee'), async (req, res) => {
   try {
     const emp = await getEmployeeRecord(req.user.id);
@@ -70,16 +82,45 @@ router.get('/history', requireAuth, requireRole('employee'), async (req, res) =>
 
     const query = `
       SELECT o.*, 
-             v.brand as vehicle_brand, v.plate_number,
-             p.name as package_name,
-             u.name as customer_name
+             v.brand as vehicle_brand, v.model as vehicle_model, v.plate_number, v.vehicle_type,
+             p.name as package_name, p.is_waterless,
+             u.name as customer_name, u.phone as customer_phone,
+             oa.response_status AS my_response,
+             (SELECT COUNT(*)::int FROM order_proof_photos pp
+               WHERE pp.order_id = o.id AND pp.photo_type = 'before') AS before_photos,
+             (SELECT COUNT(*)::int FROM order_proof_photos pp
+               WHERE pp.order_id = o.id AND pp.photo_type = 'after') AS after_photos,
+             COALESCE((
+               SELECT json_agg(
+                 json_build_object(
+                   'id', pp.id,
+                   'photo_type', pp.photo_type,
+                   'photo_url', pp.photo_url,
+                   'created_at', pp.created_at
+                 ) ORDER BY pp.created_at ASC
+               )
+               FROM order_proof_photos pp
+               WHERE pp.order_id = o.id
+             ), '[]'::json) AS proof_photos,
+             COALESCE((
+               SELECT json_agg(json_build_object('name', tu.name, 'response_status', toa.response_status) ORDER BY toa.id)
+               FROM order_assignments toa
+               JOIN store_employees tse ON tse.id = toa.employee_id
+               JOIN users tu ON tu.id = tse.user_id
+               WHERE toa.order_id = o.id AND toa.id <> oa.id AND toa.response_status <> 'declined'
+             ), '[]'::json) AS teammates
       FROM order_assignments oa
       JOIN store_employees se ON se.id = oa.employee_id
       JOIN orders o ON oa.order_id = o.id
       JOIN packages p ON o.package_id = p.id
       JOIN customer_vehicles v ON o.vehicle_id = v.id
       JOIN users u ON o.customer_id = u.id
-      WHERE se.user_id = $1 AND oa.response_status <> 'declined'
+      WHERE se.user_id = $1
+        AND oa.response_status <> 'declined'
+        AND (
+          o.order_status IN ('completed', 'confirmed_by_customer', 'cancelled', 'refunded', 'in_complaint')
+          OR o.booking_date < (NOW() AT TIME ZONE 'Asia/Jakarta')::date
+        )
       ORDER BY o.booking_date DESC, o.id DESC
     `;
 

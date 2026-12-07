@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { pool } from '../db.js';
 import { requireAuth, requireRole } from '../middleware/auth.js';
 import { calculateDistance } from '../utils/geo.js';
+import { getGlobalPlatformFees, calculateOrderFinancials } from '../utils/pricing.js';
 import { upload } from '../middleware/upload.js';
 import { z } from 'zod';
 
@@ -69,6 +70,15 @@ router.post('/', requireAuth, requireRole('customer'), async (req, res) => {
       });
     }
 
+    // Cek apakah metode layanan diaktifkan di toko ini
+    const { rows: methodRows } = await pool.query(
+      'SELECT is_enabled FROM store_service_methods WHERE store_id = $1 AND method = $2',
+      [store_id, service_method]
+    );
+    if (methodRows[0] && methodRows[0].is_enabled === false) {
+      return res.status(400).json({ message: 'Metode layanan yang dipilih sedang tidak tersedia di toko ini.' });
+    }
+
     // 2. Ambil data kendaraan & paket untuk perhitungan harga
     const { rows: vehicleRows } = await pool.query(
       'SELECT * FROM customer_vehicles WHERE id = $1 AND user_id = $2',
@@ -77,39 +87,30 @@ router.post('/', requireAuth, requireRole('customer'), async (req, res) => {
     if (!vehicleRows[0]) return res.status(404).json({ message: 'Kendaraan tidak ditemukan' });
     const vehicle = vehicleRows[0];
 
-    const { rows: pkgRows } = await pool.query('SELECT * FROM packages WHERE id = $1 AND store_id = $2', [
-      package_id,
-      store_id,
-    ]);
-    if (!pkgRows[0]) return res.status(404).json({ message: 'Paket tidak ditemukan' });
+    const { rows: pkgRows } = await pool.query(
+      'SELECT * FROM packages WHERE id = $1 AND store_id = $2 AND is_active = true',
+      [package_id, store_id]
+    );
+    if (!pkgRows[0]) return res.status(404).json({ message: 'Paket tidak ditemukan atau sedang nonaktif' });
     const pkg = pkgRows[0];
 
-    // Tentukan harga paket berdasarkan mobil vs motor
-    const packagePrice =
-      vehicle.vehicle_type === 'mobil' ? parseFloat(pkg.price_car) : parseFloat(pkg.price_motorcycle);
-
-    // Hitung ongkir
-    let deliveryFee = 0;
-    if (service_method !== 'self_service') {
-      deliveryFee = Math.round(distanceKm * parseFloat(store.delivery_fee_per_km));
-    }
-
-    // Ambil setting komisi (prioritaskan custom_commission_rate toko, jika null ambil default sistem 10%)
-    let commissionRate = 10.0;
-    if (store.custom_commission_rate !== null) {
-      commissionRate = parseFloat(store.custom_commission_rate);
-    } else {
-      const { rows: settingRows } = await pool.query(
-        "SELECT value FROM system_settings WHERE key = 'default_commission_rate'"
-      );
-      if (settingRows[0]) commissionRate = parseFloat(settingRows[0].value);
-    }
-
-    // Hitung bagi hasil
-    // Komisi hanya dipotong dari harga paket (ongkos datang 100% untuk toko)
-    const platformFee = Math.round(packagePrice * (commissionRate / 100));
-    const storeEarnings = Math.round(packagePrice - platformFee + deliveryFee);
-    const totalAmount = Math.round(packagePrice + deliveryFee);
+    // 3. Hitung harga final (harga bersih toko per metode + markup komisi platform + ongkir)
+    const globalFees = await getGlobalPlatformFees(pool);
+    const {
+      commissionRate,
+      platformFee,
+      customerPackagePrice: packagePrice,
+      deliveryFee,
+      storeEarnings,
+      totalAmount,
+    } = calculateOrderFinancials({
+      pkg,
+      store,
+      method: service_method,
+      vehicleType: vehicle.vehicle_type,
+      distanceKm,
+      globalFees,
+    });
 
     const orderCode = generateOrderCode();
 
@@ -216,7 +217,19 @@ router.get('/', requireAuth, async (req, res) => {
                JOIN store_employees se ON se.id = oa.employee_id
                JOIN users eu ON eu.id = se.user_id
                WHERE oa.order_id = o.id
-             ), '[]'::json) AS assignments
+             ), '[]'::json) AS assignments,
+             COALESCE((
+               SELECT json_agg(
+                 json_build_object(
+                   'id', pp.id,
+                   'photo_type', pp.photo_type,
+                   'photo_url', pp.photo_url,
+                   'created_at', pp.created_at
+                 ) ORDER BY pp.created_at ASC
+               )
+               FROM order_proof_photos pp
+               WHERE pp.order_id = o.id
+             ), '[]'::json) AS proof_photos
       FROM orders o
       JOIN stores s ON o.store_id = s.id
       JOIN users u ON o.customer_id = u.id

@@ -2,6 +2,11 @@ import { Router } from 'express';
 import { pool } from '../db.js';
 import { requireAuth, requireRole } from '../middleware/auth.js';
 import { calculateDistance } from '../utils/geo.js';
+import {
+  getGlobalPlatformFees,
+  resolveStoreFeeConfig,
+  enrichPackageWithPricing,
+} from '../utils/pricing.js';
 import { z } from 'zod';
 
 const router = Router();
@@ -141,7 +146,7 @@ router.get('/:id', async (req, res) => {
       return res.status(404).json({ message: `Toko dengan id ${storeId} tidak ditemukan` });
     }
 
-    const [packagesRes, schedulesRes, methodsRes, reviewsRes] = await Promise.all([
+    const [packagesRes, schedulesRes, methodsRes, reviewsRes, globalFees] = await Promise.all([
       pool.query(
         'SELECT * FROM packages WHERE store_id = $1 AND is_active = true ORDER BY id ASC',
         [storeId]
@@ -163,7 +168,27 @@ router.get('/:id', async (req, res) => {
          LIMIT 20`,
         [storeId]
       ),
+      getGlobalPlatformFees(pool),
     ]);
+
+    const feeConfig = resolveStoreFeeConfig(storeRows[0], globalFees);
+    const enrichedPackages = packagesRes.rows.map((pkg) => {
+      const enriched = enrichPackageWithPricing(pkg, feeConfig, { includeBreakdown: false });
+      // Pelanggan melihat harga final (sudah termasuk markup platform) per metode
+      return {
+        id: enriched.id,
+        store_id: enriched.store_id,
+        name: enriched.name,
+        description: enriched.description,
+        is_waterless: enriched.is_waterless,
+        estimated_duration_minutes: enriched.estimated_duration_minutes,
+        is_active: enriched.is_active,
+        // price_car & price_motorcycle tetap disediakan (harga home_service final) untuk kompatibilitas
+        price_car: enriched.pricing.home_service.mobil,
+        price_motorcycle: enriched.pricing.home_service.motor,
+        pricing: enriched.pricing,
+      };
+    });
 
     res.json({
       store: {
@@ -171,7 +196,7 @@ router.get('/:id', async (req, res) => {
         avg_rating: parseFloat(storeRows[0].avg_rating).toFixed(1),
         review_count: parseInt(storeRows[0].review_count, 10),
       },
-      packages: packagesRes.rows,
+      packages: enrichedPackages,
       schedules: schedulesRes.rows,
       service_methods: methodsRes.rows,
       reviews: reviewsRes.rows,

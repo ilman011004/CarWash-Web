@@ -3,6 +3,12 @@ import bcrypt from 'bcryptjs';
 import { pool } from '../db.js';
 import { findEmployeeConflicts } from '../utils/scheduling.js';
 import { requireAuth, requireRole } from '../middleware/auth.js';
+import { upload } from '../middleware/upload.js';
+import {
+  getGlobalPlatformFees,
+  resolveStoreFeeConfig,
+  enrichPackageWithPricing,
+} from '../utils/pricing.js';
 
 const router = Router();
 
@@ -30,7 +36,7 @@ router.get('/my-store', requireAuth, requireRole('owner'), async (req, res) => {
     const store = await getOwnerStore(req.user.id, pickStoreId(req));
     if (!store) return res.status(404).json({ message: 'Anda belum mendaftarkan toko' });
 
-    const { rows: packages } = await pool.query('SELECT * FROM packages WHERE store_id = $1', [store.id]);
+    const { rows: packages } = await pool.query('SELECT * FROM packages WHERE store_id = $1 ORDER BY id ASC', [store.id]);
     const { rows: schedules } = await pool.query(
       'SELECT * FROM store_schedules WHERE store_id = $1 ORDER BY day_of_week',
       [store.id]
@@ -51,35 +57,150 @@ router.get('/my-store', requireAuth, requireRole('owner'), async (req, res) => {
       [req.user.id]
     );
 
-    res.json({ store, stores, packages, schedules, methods, employees });
+    const globalFees = await getGlobalPlatformFees(pool);
+    const feeConfig = resolveStoreFeeConfig(store, globalFees);
+    const enrichedPackages = packages.map((pkg) =>
+      enrichPackageWithPricing(pkg, feeConfig, { includeBreakdown: true })
+    );
+
+    res.json({
+      store,
+      stores,
+      packages: enrichedPackages,
+      platform_fees: feeConfig,
+      schedules,
+      methods,
+      employees,
+    });
   } catch (err) {
     console.error(err);
     res.status(500).json({ message: 'Gagal mengambil data toko' });
   }
 });
 
-// 2. Update pengaturan toko
+// 1b. Unggah foto toko (dipakai saat daftar toko baru maupun ubah foto profil toko)
+router.post(
+  '/upload-store-photo',
+  requireAuth,
+  requireRole('owner'),
+  upload.single('photo'),
+  async (req, res) => {
+    try {
+      if (!req.file) {
+        return res.status(400).json({ message: 'Pilih berkas gambar terlebih dahulu (JPG, PNG, WEBP).' });
+      }
+      const imageUrl = `/uploads/${req.file.filename}`;
+
+      // Jika store_id dikirim (edit toko yang sudah ada), langsung simpan ke database juga
+      const storeId = pickStoreId(req);
+      let updatedStore = null;
+      if (storeId) {
+        const { rows } = await pool.query(
+          'UPDATE stores SET image_url = $1 WHERE id = $2 AND owner_id = $3 RETURNING *',
+          [imageUrl, storeId, req.user.id]
+        );
+        updatedStore = rows[0] || null;
+      }
+
+      res.status(201).json({
+        message: 'Foto toko berhasil diunggah!',
+        image_url: imageUrl,
+        store: updatedStore,
+      });
+    } catch (err) {
+      console.error('Gagal mengunggah foto toko:', err);
+      res.status(500).json({ message: err.message || 'Gagal mengunggah foto toko' });
+    }
+  }
+);
+
+// 2. Update pengaturan toko (profil, foto, batas jarak layanan, tarif ongkir & metode layanan)
 router.put('/settings', requireAuth, requireRole('owner'), async (req, res) => {
+  const client = await pool.connect();
   try {
     const store = await getOwnerStore(req.user.id, pickStoreId(req));
     if (!store) return res.status(404).json({ message: 'Toko tidak ditemukan' });
 
-    const { max_service_distance_km, delivery_fee_per_km, name, phone, address_text } = req.body;
-    const { rows } = await pool.query(
+    const {
+      max_service_distance_km,
+      delivery_fee_per_km,
+      name,
+      phone,
+      address_text,
+      image_url,
+      service_methods,
+    } = req.body;
+
+    const dist =
+      max_service_distance_km !== undefined && max_service_distance_km !== ''
+        ? Number(max_service_distance_km)
+        : null;
+    const fee =
+      delivery_fee_per_km !== undefined && delivery_fee_per_km !== ''
+        ? Number(delivery_fee_per_km)
+        : null;
+
+    if (dist !== null && (!Number.isFinite(dist) || dist < 1 || dist > 200)) {
+      return res.status(400).json({ message: 'Batas jarak layanan harus antara 1 sampai 200 km' });
+    }
+    if (fee !== null && (!Number.isFinite(fee) || fee < 0)) {
+      return res.status(400).json({ message: 'Tarif ongkir per km tidak boleh bernilai negatif' });
+    }
+
+    await client.query('BEGIN');
+
+    const { rows } = await client.query(
       `UPDATE stores
        SET max_service_distance_km = COALESCE($1, max_service_distance_km),
            delivery_fee_per_km = COALESCE($2, delivery_fee_per_km),
-           name = COALESCE($3, name),
-           phone = COALESCE($4, phone),
-           address_text = COALESCE($5, address_text),
-           updated_at = NOW()
-       WHERE id = $6 RETURNING *`,
-      [max_service_distance_km, delivery_fee_per_km, name, phone, address_text, store.id]
+           name = COALESCE(NULLIF($3, ''), name),
+           phone = COALESCE(NULLIF($4, ''), phone),
+           address_text = COALESCE(NULLIF($5, ''), address_text),
+           image_url = CASE WHEN $6::boolean THEN $7 ELSE image_url END
+       WHERE id = $8 RETURNING *`,
+      [
+        dist,
+        fee,
+        name ? String(name).trim() : null,
+        phone ? String(phone).trim() : null,
+        address_text ? String(address_text).trim() : null,
+        image_url !== undefined,
+        image_url ? String(image_url).trim() : null,
+        store.id,
+      ]
     );
-    res.json({ message: 'Pengaturan toko berhasil diperbarui', store: rows[0] });
+
+    if (service_methods && typeof service_methods === 'object') {
+      const allowedMethods = ['home_service', 'pickup_delivery', 'self_service'];
+      for (const method of allowedMethods) {
+        if (typeof service_methods[method] === 'boolean') {
+          await client.query(
+            `INSERT INTO store_service_methods (store_id, method, is_enabled)
+             VALUES ($1, $2, $3)
+             ON CONFLICT (store_id, method) DO UPDATE SET is_enabled = $3`,
+            [store.id, method, service_methods[method]]
+          );
+        }
+      }
+    }
+
+    const { rows: methods } = await client.query(
+      'SELECT method, is_enabled FROM store_service_methods WHERE store_id = $1',
+      [store.id]
+    );
+
+    await client.query('COMMIT');
+    res.json({
+      message: 'Pengaturan jarak, ongkir, dan profil toko berhasil disimpan!',
+      store: rows[0],
+      methods,
+    });
   } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
     console.error(err);
     res.status(500).json({ message: 'Gagal memperbarui pengaturan toko' });
+  } finally {
+    client.release();
   }
 });
 
@@ -103,18 +224,70 @@ router.post('/service-methods', requireAuth, requireRole('owner'), async (req, r
   }
 });
 
-// 4. Paket cuci
+// Helper validasi angka harga >= 0
+const parsePriceVal = (val, fallback) => {
+  if (val === undefined || val === null || val === '') return fallback;
+  const n = Number(val);
+  return Number.isFinite(n) && n >= 0 ? Math.round(n) : NaN;
+};
+
+// 4. Paket cuci (Tambah, Ubah, Hapus / Nonaktifkan) dengan harga bersih terpisah per metode
 router.post('/packages', requireAuth, requireRole('owner'), async (req, res) => {
   try {
     const store = await getOwnerStore(req.user.id, pickStoreId(req));
     if (!store) return res.status(404).json({ message: 'Toko tidak ditemukan' });
 
-    const { name, description, is_waterless, price_car, price_motorcycle, estimated_duration_minutes } = req.body;
+    const name = String(req.body.name || '').trim();
+    const description = String(req.body.description || '').trim();
+    const fallbackCar = parsePriceVal(req.body.price_car, 0);
+    const fallbackMoto = parsePriceVal(req.body.price_motorcycle, 0);
+
+    const pCarHome = parsePriceVal(req.body.price_car_home_service, fallbackCar);
+    const pMotoHome = parsePriceVal(req.body.price_motorcycle_home_service, fallbackMoto);
+    const pCarPickup = parsePriceVal(req.body.price_car_pickup_delivery, pCarHome);
+    const pMotoPickup = parsePriceVal(req.body.price_motorcycle_pickup_delivery, pMotoHome);
+    const pCarSelf = parsePriceVal(req.body.price_car_self_service, pCarHome);
+    const pMotoSelf = parsePriceVal(req.body.price_motorcycle_self_service, pMotoHome);
+
+    const duration = Number(req.body.estimated_duration_minutes || 60);
+    const isWaterless = Boolean(req.body.is_waterless);
+    const isActive = req.body.is_active !== undefined ? Boolean(req.body.is_active) : true;
+
+    if (name.length < 2) {
+      return res.status(400).json({ message: 'Nama paket minimal 2 karakter' });
+    }
+    const allPrices = [pCarHome, pMotoHome, pCarPickup, pMotoPickup, pCarSelf, pMotoSelf];
+    if (allPrices.some((p) => Number.isNaN(p) || p < 0)) {
+      return res.status(400).json({ message: 'Semua harga mobil & motor harus berupa angka >= 0' });
+    }
+
     const { rows } = await pool.query(
-      `INSERT INTO packages (store_id, name, description, is_waterless, price_car, price_motorcycle, estimated_duration_minutes)
-       VALUES ($1, $2, $3, $4, $5, $6, $7)
+      `INSERT INTO packages (
+         store_id, name, description, is_waterless,
+         price_car, price_motorcycle,
+         price_car_home_service, price_motorcycle_home_service,
+         price_car_pickup_delivery, price_motorcycle_pickup_delivery,
+         price_car_self_service, price_motorcycle_self_service,
+         estimated_duration_minutes, is_active
+       )
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
        RETURNING *`,
-      [store.id, name, description, !!is_waterless, price_car, price_motorcycle, estimated_duration_minutes || 60]
+      [
+        store.id,
+        name,
+        description || null,
+        isWaterless,
+        pCarHome,
+        pMotoHome,
+        pCarHome,
+        pMotoHome,
+        pCarPickup,
+        pMotoPickup,
+        pCarSelf,
+        pMotoSelf,
+        Math.round(duration),
+        isActive,
+      ]
     );
     res.status(201).json({ message: 'Paket berhasil ditambahkan', package: rows[0] });
   } catch (err) {
@@ -128,23 +301,113 @@ router.put('/packages/:id', requireAuth, requireRole('owner'), async (req, res) 
     const store = await getOwnerStore(req.user.id, pickStoreId(req));
     if (!store) return res.status(404).json({ message: 'Toko tidak ditemukan' });
 
-    const { name, description, is_waterless, price_car, price_motorcycle, is_active } = req.body;
+    const {
+      name,
+      description,
+      is_waterless,
+      price_car,
+      price_motorcycle,
+      price_car_home_service,
+      price_motorcycle_home_service,
+      price_car_pickup_delivery,
+      price_motorcycle_pickup_delivery,
+      price_car_self_service,
+      price_motorcycle_self_service,
+      estimated_duration_minutes,
+      is_active,
+    } = req.body;
+
+    const pCarHome = parsePriceVal(price_car_home_service ?? price_car, null);
+    const pMotoHome = parsePriceVal(price_motorcycle_home_service ?? price_motorcycle, null);
+    const pCarPickup = parsePriceVal(price_car_pickup_delivery, null);
+    const pMotoPickup = parsePriceVal(price_motorcycle_pickup_delivery, null);
+    const pCarSelf = parsePriceVal(price_car_self_service, null);
+    const pMotoSelf = parsePriceVal(price_motorcycle_self_service, null);
+    const dur = estimated_duration_minutes !== undefined ? Number(estimated_duration_minutes) : null;
+
+    const checked = [pCarHome, pMotoHome, pCarPickup, pMotoPickup, pCarSelf, pMotoSelf];
+    if (checked.some((p) => Number.isNaN(p))) {
+      return res.status(400).json({ message: 'Format harga mobil/motor tidak valid' });
+    }
+
     const { rows } = await pool.query(
       `UPDATE packages
-       SET name = COALESCE($1, name),
-           description = COALESCE($2, description),
-           is_waterless = COALESCE($3, is_waterless),
-           price_car = COALESCE($4, price_car),
-           price_motorcycle = COALESCE($5, price_motorcycle),
-           is_active = COALESCE($6, is_active)
-       WHERE id = $7 AND store_id = $8 RETURNING *`,
-      [name, description, is_waterless, price_car, price_motorcycle, is_active, req.params.id, store.id]
+       SET name = COALESCE(NULLIF($1, ''), name),
+           description = CASE WHEN $2::boolean THEN $3 ELSE description END,
+           is_waterless = COALESCE($4, is_waterless),
+           price_car = COALESCE($5, price_car),
+           price_motorcycle = COALESCE($6, price_motorcycle),
+           price_car_home_service = COALESCE($5, price_car_home_service),
+           price_motorcycle_home_service = COALESCE($6, price_motorcycle_home_service),
+           price_car_pickup_delivery = COALESCE($7, price_car_pickup_delivery),
+           price_motorcycle_pickup_delivery = COALESCE($8, price_motorcycle_pickup_delivery),
+           price_car_self_service = COALESCE($9, price_car_self_service),
+           price_motorcycle_self_service = COALESCE($10, price_motorcycle_self_service),
+           estimated_duration_minutes = COALESCE($11, estimated_duration_minutes),
+           is_active = COALESCE($12, is_active)
+       WHERE id = $13 AND store_id = $14 RETURNING *`,
+      [
+        name !== undefined ? String(name).trim() : null,
+        description !== undefined,
+        description !== undefined ? String(description).trim() || null : null,
+        is_waterless !== undefined ? Boolean(is_waterless) : null,
+        pCarHome,
+        pMotoHome,
+        pCarPickup,
+        pMotoPickup,
+        pCarSelf,
+        pMotoSelf,
+        dur !== null ? Math.round(dur) : null,
+        is_active !== undefined ? Boolean(is_active) : null,
+        req.params.id,
+        store.id,
+      ]
     );
     if (!rows[0]) return res.status(404).json({ message: 'Paket tidak ditemukan' });
-    res.json({ message: 'Paket berhasil diubah', package: rows[0] });
+    res.json({ message: 'Paket berhasil diperbarui', package: rows[0] });
   } catch (err) {
     console.error(err);
     res.status(500).json({ message: 'Gagal mengubah paket' });
+  }
+});
+
+router.delete('/packages/:id', requireAuth, requireRole('owner'), async (req, res) => {
+  try {
+    const store = await getOwnerStore(req.user.id, pickStoreId(req));
+    if (!store) return res.status(404).json({ message: 'Toko tidak ditemukan' });
+
+    const packageId = Number(req.params.id);
+    if (!Number.isInteger(packageId)) {
+      return res.status(400).json({ message: 'ID paket tidak valid' });
+    }
+
+    const { rows: usedRows } = await pool.query(
+      'SELECT COUNT(*)::int AS cnt FROM orders WHERE package_id = $1',
+      [packageId]
+    );
+
+    if ((usedRows[0]?.cnt || 0) > 0) {
+      const { rows } = await pool.query(
+        'UPDATE packages SET is_active = false WHERE id = $1 AND store_id = $2 RETURNING *',
+        [packageId, store.id]
+      );
+      if (!rows[0]) return res.status(404).json({ message: 'Paket tidak ditemukan' });
+      return res.json({
+        archived: true,
+        message: 'Paket ini sudah pernah dipesan sehingga dinonaktifkan agar riwayat pesanan tetap aman.',
+        package: rows[0],
+      });
+    }
+
+    const { rows } = await pool.query(
+      'DELETE FROM packages WHERE id = $1 AND store_id = $2 RETURNING id, name',
+      [packageId, store.id]
+    );
+    if (!rows[0]) return res.status(404).json({ message: 'Paket tidak ditemukan' });
+    res.json({ deleted: true, message: `Paket "${rows[0].name}" berhasil dihapus.` });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ message: 'Gagal menghapus paket' });
   }
 });
 

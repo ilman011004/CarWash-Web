@@ -4,6 +4,7 @@ export const INITIAL_FORM = {
     name: '',
     phone: '',
     address_text: '',
+    image_url: '',
     latitude: null,
     longitude: null,
     max_service_distance_km: '15',

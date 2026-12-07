@@ -78,6 +78,7 @@ export function buildStorePayload(values) {
         name: values.name.trim(),
         phone: values.phone.trim(),
         address_text: values.address_text.trim(),
+        image_url: values.image_url?.trim() || undefined,
         latitude: values.latitude,
         longitude: values.longitude,
         max_service_distance_km: Number(values.max_service_distance_km),
